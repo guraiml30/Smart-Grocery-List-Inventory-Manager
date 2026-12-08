@@ -1,0 +1,60 @@
+# PantryPal: the whole stack. From this folder:  docker compose up -d --build
+# No .env needed. Ports are chosen NOT to clash with your other projects:
+#   web → http://localhost:3100   api → http://localhost:3101   (Postgres, Redis, ingest: internal only)
+name: pantrypal
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: grocery
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d grocery"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  ingest:
+    build: ./apps/ingest
+
+  api:
+    build: ./apps/api
+    environment:
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD:-postgres}@db:5432/grocery
+      JWT_SECRET: ${JWT_SECRET:-pantrypal-dev-secret-change-me}
+      REDIS_HOST: redis
+      INGEST_URL: http://ingest:8000
+      WEB_ORIGIN: ${WEB_ORIGIN:-http://localhost:3100}
+      DIGEST_TZ: ${DIGEST_TZ:-Asia/Kolkata}
+      SEED_DEMO: ${SEED_DEMO:-true}
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      ingest: { condition: service_started }
+    ports: ["3101:3101"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3101/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 60
+
+  web:
+    build: ./apps/web
+    environment:
+      API_URL: http://api:3101
+    depends_on:
+      api: { condition: service_healthy }
+    ports: ["3100:3100"]
+
+volumes:
+  pgdata:
